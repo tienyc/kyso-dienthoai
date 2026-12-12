@@ -19,6 +19,20 @@
   function boDau(value) {
     return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
   }
+  // Phiếu 3B (12/12/2026): tài khoản HIS là tên gọi + chữ đầu các phần còn lại.
+  function taiKhoanTuTen(ten) {
+    const chucDanh = /^(?:th\.?s|ths|ts|bsnt|bsckii|bscki|bs|ckii|cki|pgs|gs|dd|ktv)\.?/i;
+    let clean = boDau(ten).replace(/[._,]/g, '').replace(/-/g, ' ').trim();
+    while (chucDanh.test(clean)) clean = clean.replace(chucDanh, '').trim();
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (!words.length) return '';
+    return words[words.length - 1] + words.slice(0, -1).map(word => word[0]).join('');
+  }
+  function taiKhoanDangNhap(user) { return boDau(user).split(/[-_]/)[0].replace(/\s/g, ''); }
+  function laBNToi(bn, user) {
+    const tk = taiKhoanDangNhap(user);
+    return !!tk && taiKhoanDangNhap(bn.tkbs || taiKhoanTuTen(bn.bs)) === tk;
+  }
   function iso(date) {
     const d = date || new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -48,7 +62,7 @@
     return (ds || []).filter(bn => {
       const khopTim = !tim || (String(bn.ten || '') + ' ' + String(bn.giuong || '')).toLocaleLowerCase('vi').includes(tim);
       if (!khopTim) return false;
-      if (o.loc === 'mine') return !!o.toi && bn.bs === o.toi;
+      if (o.loc === 'mine') return laBNToi(bn, o.taiKhoan || o.toi);
       if (o.loc === 'unknown') return !bn.bs;
       return true;
     });
@@ -96,7 +110,16 @@
     });
   }
   function vietTac(viec) { return viec.loai === 'canLam' ? (viec.ghiChu || 'Cần làm') : LOAI[viec.loai].ten; }
-  function binhThuongXn(bn) { return (bn.xn || []).filter(x => x && (x.bt || x.huong || x.batThuong)); }
+  function xnMoiNhat(bn) {
+    const latest = new Map();
+    (bn.xn || []).forEach((x, i) => {
+      if (!x || !x.ten) return;
+      const key = boDau(x.ten), old = latest.get(key), day = ngayIso(x.ngay) || '';
+      if (!old || day >= (ngayIso(old.ngay) || '') || (!day && i > old._i)) latest.set(key, Object.assign({}, x, { _i: i }));
+    });
+    return Array.from(latest.values());
+  }
+  function binhThuongXn(bn) { return xnMoiNhat(bn).filter(x => x && (x.bt || x.huong || x.batThuong)); }
   function viecTuThe(bns) {
     return (bns || []).flatMap(bn => (bn.the || []).map(the => {
       const name = boDau(the.loai);
@@ -120,7 +143,7 @@
     const ds = toi ? (bns || []).filter(b => b.bs === toi) : (bns || []);
     const khoa = new Set(ds.map(b => String(b.khoa)));
     const active = KSVIEC.conHieuLuc(viec || []).filter(v => !v.xong && khoa.has(String(v.khoaBN)));
-    const tags = boTrung(viecTuThe(ds), active);
+    const tags = boTrung(viecTuThe(ds), KSVIEC.conHieuLuc(viec || []));
     const cards = [
       { id: 'surgery', tieuDe: 'Lịch mổ hôm nay', mau: 'orange', ds: active.filter(v => v.loai === 'mo' && v.ngay === today).concat(tags.filter(v => v.loai === 'mo' && v.ngay === today)) },
       { id: 'lab', tieuDe: 'XN bất thường', mau: 'red', ds: ds.flatMap(b => binhThuongXn(b).map(x => ({ bn: b, chiTiet: [x.ten, x.kq, x.dv, x.huong].filter(Boolean).join(' ') }))) },
@@ -130,7 +153,7 @@
     return cards.map(card => Object.assign(card, { ds: card.ds.map(item => item.bn ? item : Object.assign({}, item, { bn: ds.find(b => String(b.khoa) === String(item.khoaBN)), chiTiet: vietTac(item) })).filter(item => item.bn) })).filter(card => card.ds.length);
   }
   function buildWork(bns, viec, today, toi) {
-    const ds = toi ? (bns || []).filter(b => b.bs === toi) : (bns || []), khoa = new Set(ds.map(b => String(b.khoa)));
+    const ds = toi ? (bns || []).filter(b => laBNToi(b, toi)) : (bns || []), khoa = new Set(ds.map(b => String(b.khoa)));
     const active = KSVIEC.conHieuLuc(viec || []).filter(v => !v.xong && khoa.has(String(v.khoaBN)));
     const task = v => Object.assign({}, v, { bn: ds.find(b => String(b.khoa) === String(v.khoaBN)), chiTiet: vietTac(v) });
     const normal = active.map(task).filter(v => v.bn).concat(boTrung(viecTuThe(ds), active));
@@ -144,77 +167,117 @@
       { id: 'upcoming', tieuDe: 'Sắp tới', mau: 'purple', ds: normal.filter(v => v.ngay && v.ngay > today) }
     ].filter(group => group.ds.length);
   }
+  function buildKanban(bns, viec, today, user, scope) {
+    const mine = (bns || []).filter(b => laBNToi(b, user));
+    const ds = scope === 'mine' && mine.length ? mine : (bns || []);
+    const byKhoa = new Map(ds.map(b => [String(b.khoa), b]));
+    const active = KSVIEC.conHieuLuc(viec || []).filter(v => !v.xong && byKhoa.has(String(v.khoaBN)));
+    const tags = boTrung(viecTuThe(ds), KSVIEC.conHieuLuc(viec || []));
+    const columns = [
+      { id: 'today', tieuDe: 'Hôm nay', mau: 'cyan' }, { id: 'late', tieuDe: 'Quá hạn', mau: 'red' },
+      { id: 'surgery', tieuDe: 'Mổ', mau: 'orange' }, { id: 'lab', tieuDe: 'XN', mau: 'red' },
+      { id: 'discharge', tieuDe: 'Ra viện', mau: 'blue' }, { id: 'upcoming', tieuDe: 'Sắp tới', mau: 'purple' }
+    ].map(c => Object.assign(c, { ds: new Map() }));
+    const col = id => columns.find(c => c.id === id);
+    const add = (id, bn, item) => { const c = col(id); if (!c || !bn) return; const key = String(bn.khoa); if (!c.ds.has(key)) c.ds.set(key, { bn, id, viec: [], xn: [] }); c.ds.get(key)[item.kind].push(item.value); };
+    active.concat(tags).forEach(v => {
+      const bn = v.bn || byKhoa.get(String(v.khoaBN)); if (!bn) return;
+      const id = v.loai === 'mo' ? 'surgery' : v.loai === 'raVien' ? 'discharge' : v.ngay < today ? 'late' : v.ngay > today ? 'upcoming' : 'today';
+      add(id, bn, { kind: 'viec', value: v });
+    });
+    ds.forEach(bn => binhThuongXn(bn).forEach(x => add('lab', bn, { kind: 'xn', value: x })));
+    return columns.map(c => Object.assign(c, { ds: Array.from(c.ds.values()).sort((a, b) => String(a.bn.giuong || '').localeCompare(String(b.bn.giuong || ''), 'vi', { numeric: true })) }));
+  }
 
   if (typeof document === 'undefined') {
-    if (typeof module !== 'undefined') module.exports = { esc, gopMay, locBN, tachCau, doiChieuAI, buildOverview, buildWork, iso, plusDay };
+    if (typeof module !== 'undefined') module.exports = { esc, gopMay, locBN, tachCau, doiChieuAI, buildOverview, buildWork, buildKanban, taiKhoanTuTen, taiKhoanDangNhap, xnMoiNhat, iso, plusDay };
     return;
   }
 
   const $ = selector => document.querySelector(selector);
-  const state = { khoa: null, bn: [], viec: [], toi: localStorage.getItem('kysoAppMe') || '', loc: 'all', refresh: 0, undo: new Map() };
+  const state = { khoa: null, bn: [], viec: [], taiKhoan: localStorage.getItem('kysoAppHisUser') || '', loc: 'mine', refresh: 0, undo: new Map() };
   function icon(name) {
     const paths = { refresh: '<path d="M20 11a8 8 0 1 0 2 5.5"/><path d="M20 4v7h-7"/>', close: '<path d="m6 6 12 12M18 6 6 18"/>', chat: '<path d="M5 5h14v10H9l-4 4z"/><path d="M8 10h.01M12 10h.01M16 10h.01"/>' };
     return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
   }
   function header(page) {
-    const titles = { overview: ['Sổ KÝ SỐ', 'Ngoại CTCH · hôm nay'], work: ['Công việc', 'Bảng việc chung'], patients: ['Bệnh nhân', 'Sổ chung cả khoa'], settings: ['Cài đặt', 'Sổ KÝ SỐ'] };
+    const titles = { work: ['Bảng việc', state.loc === 'mine' ? 'BN của tôi' : 'Cả khoa'], patients: ['Bệnh nhân', state.loc === 'mine' ? 'BN của tôi' : 'Cả khoa'], settings: ['Cài đặt', 'Sổ KÝ SỐ'] };
     if (page === 'lock') { $('#topbar').innerHTML = '<div class="who"><small>Sổ chung cả khoa</small><b>Sổ KÝ SỐ</b></div>'; return; }
-    const t = titles[page] || titles.overview;
-    $('#topbar').innerHTML = '<div class="who"><small>' + esc(t[1]) + '</small><b>' + esc(t[0]) + '</b></div>';
+    const t = titles[page] || titles.work;
+    $('#topbar').innerHTML = '<div class="who"><small>' + esc(t[1]) + ' · ' + esc(state.taiKhoan || 'chưa rõ tài khoản') + '</small><b>' + esc(t[0]) + '</b></div>';
   }
   function show(page) {
     document.body.classList.toggle('locked', page === 'lock');
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === page));
     document.querySelectorAll('[data-page]').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === page));
     header(page); window.scrollTo({ top: 0, behavior: 'instant' });
-    if (page === 'overview') renderOverview();
     if (page === 'work') renderWork();
     if (page === 'patients') renderPatients();
     if (page === 'settings') renderSettings();
   }
-  function bnTheoBoLoc() {
-    // 8.44 Claude: "Tôi là" không còn trong dữ liệu (đổi tên, sổ khác) → xem cả khoa, không để trống im lặng.
-    const coToi = state.toi && state.bn.some(b => b.bs === state.toi);
-    return locBN(state.bn, { loc: coToi ? 'mine' : 'all', toi: coToi ? state.toi : '' });
-  }
-  function renderOverview() {
-    const cards = buildOverview(bnTheoBoLoc(), state.viec, iso(), '');
-    $('#overview').innerHTML = cards.length ? '<div class="tiles">' + cards.map(card => '<button class="tile ' + card.mau + '" data-work="' + card.id + '"><span class="tile-k">' + esc(card.tieuDe) + ' · ' + card.ds.length + '</span><span class="faces">' + card.ds.map(item => '<span class="face" data-khoa="' + esc(item.bn.khoa) + '"><b>' + esc(item.bn.ten || 'Không rõ tên') + '</b><em>Giường ' + esc(item.bn.giuong || '—') + '</em><small>' + esc(item.chiTiet) + '</small></span>').join('') + '</span></button>').join('') + '</div>' : empty('Chưa có việc cần xem', 'Khi có việc, lịch mổ hoặc XN bất thường, ô sẽ hiện ở đây.');
-    $('#overview').querySelectorAll('[data-work]').forEach(el => el.onclick = () => { show('work'); const group = $('#work-' + el.dataset.work); if (group) { group.open = true; group.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
-    $('#overview').querySelectorAll('.face').forEach(el => el.onclick = event => { event.stopPropagation(); openSheet(state.bn.find(b => String(b.khoa) === el.dataset.khoa)); });
-  }
   function empty(title, text) { return '<div class="card empty"><h2>' + esc(title) + '</h2><p class="muted">' + esc(text) + '</p></div>'; }
   function renderWork() {
-    const groups = buildWork(bnTheoBoLoc(), state.viec, iso(), '');
-    $('#work').innerHTML = '<div class="list-head"><span class="small muted">Chạm dòng để xem thẻ BN</span><button class="btn small-btn" id="toggleAll">Thu gọn hết</button></div>' + (groups.length ? groups.map(group => '<details class="work-group ' + group.mau + '" id="work-' + group.id + '" open><summary><span><b>' + esc(group.tieuDe) + '</b><small>' + group.ds.length + ' mục</small></span><i>⌄</i></summary><div class="work-body">' + group.ds.map(workRow).join('') + '</div></details>').join('') : empty('Chưa có công việc', 'Việc từ chat và thanh bên sẽ hiện ở đây.'));
-    const toggle = $('#toggleAll');
-    if (toggle) toggle.onclick = () => { const open = Array.from($('#work').querySelectorAll('details')).some(d => d.open); $('#work').querySelectorAll('details').forEach(d => { d.open = !open; }); toggle.textContent = open ? 'Mở hết' : 'Thu gọn hết'; };
-    $('#work').querySelectorAll('[data-viec]').forEach(row => row.onclick = event => { if (!event.target.closest('button,input')) openSheet(state.bn.find(b => String(b.khoa) === row.dataset.khoa)); });
-    $('#work').querySelectorAll('[data-done]').forEach(box => box.onchange = () => markDone(box.dataset.done, box.checked));
-    $('#work').querySelectorAll('[data-delete]').forEach(button => button.onclick = () => removeWork(button.dataset.delete));
+    const columns = buildKanban(state.bn, state.viec, iso(), state.taiKhoan, state.loc);
+    const coToi = state.bn.some(b => laBNToi(b, state.taiKhoan));
+    const effective = state.loc === 'mine' && !coToi ? 'all' : state.loc;
+    const notice = state.loc === 'mine' && !coToi ? '<div class="scope-warning">Chưa thấy BN nào của tài khoản này — đang xem cả khoa. <button data-scope="all">Xem cả khoa</button></div>' : '';
+    const chips = '<div class="kanban-chips">' + columns.map(c => '<button class="' + (!c.ds.length ? 'empty-chip' : '') + '" data-jump="' + c.id + '">' + esc(c.tieuDe) + ' <b>' + c.ds.length + '</b></button>').join('') + '</div>';
+    $('#work').innerHTML = '<div id="scope" class="seg"><button data-f="mine" class="' + (effective === 'mine' ? 'on' : '') + '">Của tôi</button><button data-f="all" class="' + (effective === 'all' ? 'on' : '') + '">Cả khoa</button></div>' + notice + chips + '<div class="kanban">' + columns.map(c => '<section class="kanban-col ' + c.mau + '" id="col-' + c.id + '"><h2>' + esc(c.tieuDe) + '<span>' + c.ds.length + '</span></h2><div>' + (c.ds.length ? c.ds.map(kanbanCard).join('') : '<p class="kanban-empty">Không có</p>') + '</div></section>').join('') + '</div>';
+    $('#work').querySelectorAll('[data-khoa]').forEach(el => el.onclick = event => { const done = event.target.closest('[data-tag-done]'); if (done) { event.stopPropagation(); markTagDone(state.bn.find(b => String(b.khoa) === done.dataset.khoa), done.dataset.loai, done.dataset.ngay); } else openSheet(state.bn.find(b => String(b.khoa) === el.dataset.khoa), el.dataset.column); });
+    $('#work').querySelectorAll('[data-jump]').forEach(el => el.onclick = () => $('#col-' + el.dataset.jump).scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' }));
+    $('#work').querySelectorAll('[data-f],[data-scope]').forEach(el => el.onclick = () => { state.loc = el.dataset.f || el.dataset.scope; renderWork(); });
+    const first = columns.find(c => c.ds.length); if (first) requestAnimationFrame(() => $('#col-' + first.id).scrollIntoView({ block: 'nearest', inline: 'start' }));
   }
-  function workRow(v) {
-    const source = v.loai === 'xn' ? 'XN HIS' : v.tuThe ? 'thẻ BN' : (v.nguon === 'thanhben' ? 'thanh bên' : 'từ chat');
-    const controls = !v.id || v.loai === 'xn' ? '' : '<label class="done"><input data-done="' + esc(v.id) + '" type="checkbox" aria-label="Đánh dấu xong"><span>✓</span></label><button class="delete" data-delete="' + esc(v.id) + '" aria-label="Xoá việc">×</button>';
-    return '<div class="work-row" data-viec="' + esc(v.id || '') + '" data-khoa="' + esc(v.bn.khoa) + '"><span class="bed">' + esc(v.bn.giuong || '—') + '</span><span class="work-text"><b>' + esc(v.bn.ten || 'Không rõ tên') + '</b><small>' + esc(v.chiTiet) + (v.ngay ? ' · ' + esc(fmtDay(v.ngay, iso())) : '') + '</small><em>' + source + '</em></span>' + controls + '</div>';
+  function kanbanCard(item) {
+    const bn = item.bn, v = item.viec, xn = item.xn;
+    let summary = '';
+    if (item.id === 'lab') summary = xn.length + ' XN bất thường' + '<span class="xn-chips">' + xn.slice(0, 3).map(x => '<i class="' + (String(x.huong || '').includes('↓') ? 'low' : 'high') + '">' + esc([x.ten, x.kq, x.huong].filter(Boolean).join(' ')) + '</i>').join('') + '</span>';
+    else if (item.id === 'late') summary = v.map(x => esc(vietTac(x)) + ' · trễ ' + Math.max(1, Math.round((new Date(iso()) - new Date(x.ngay)) / DAY)) + ' ngày').join('; ');
+    else if (item.id === 'surgery') summary = v.map(x => esc(fmtDay(x.ngay, iso())) + (x.ghiChu ? ' · ' + esc(x.ghiChu) : '')).join('; ');
+    else if (item.id === 'discharge') summary = v.map(x => 'Ra viện ' + esc(fmtDay(x.ngay, iso()))).join('; ');
+    else summary = v.map(x => esc(vietTac(x)) + (item.id === 'upcoming' ? ' · ' + esc(fmtDay(x.ngay, iso())) : '')).join(' · ');
+    const tag = (item.id === 'surgery' || item.id === 'discharge') && v.some(x => x.tuThe) ? '<span class="tag-done" role="button" tabindex="0" data-tag-done data-khoa="' + esc(bn.khoa) + '" data-loai="' + (item.id === 'surgery' ? 'mo' : 'raVien') + '" data-ngay="' + esc(v.find(x => x.tuThe).ngay || '') + '">✓ Xong</span>' : '';
+    const bed = bn.giuong ? '<span class="bed">' + esc(bn.giuong) + '</span>' : '';
+    return '<button class="kanban-card" data-khoa="' + esc(bn.khoa) + '" data-column="' + item.id + '">' + bed + '<span><b>' + esc(bn.ten || 'Không rõ tên') + '</b><small>' + esc([bn.tuoi, bn.gioi].filter(Boolean).join(' · ') || 'Chưa rõ tuổi / giới') + '</small><em>' + summary + '</em></span>' + tag + '</button>';
   }
   function renderPatients() {
-    const ds = locBN(state.bn, { loc: state.loc, toi: state.toi, tim: $('#find').value });
+    const effective = state.loc === 'mine' && !state.bn.some(b => laBNToi(b, state.taiKhoan)) ? 'all' : state.loc;
+    const ds = locBN(state.bn, { loc: effective, taiKhoan: state.taiKhoan, tim: $('#find').value });
     $('#list').innerHTML = ds.length ? ds.map(bn => '<tr data-khoa="' + esc(bn.khoa) + '"><td><span class="nm">' + esc(bn.giuong || '—') + ' · ' + esc(bn.ten || 'Không rõ tên') + '</span><span class="sub">' + esc(bn.cd || 'Chưa có chẩn đoán') + '</span></td><td>' + (bn.bs ? '<span class="pill">' + esc(bn.bs) + '</span>' : '<span class="pill unknown">Chưa rõ BS</span>') + '</td></tr>').join('') : '<tr><td colspan="2" class="empty-row">Không có bệnh nhân phù hợp.</td></tr>';
-    document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('on', b.dataset.f === state.loc));
+    document.querySelectorAll('#scope button').forEach(b => b.classList.toggle('on', b.dataset.f === effective));
     $('#list').querySelectorAll('tr[data-khoa]').forEach(row => row.onclick = () => openSheet(state.bn.find(b => String(b.khoa) === row.dataset.khoa)));
   }
-  function openSheet(bn) {
+  function openSheet(bn, fromColumn) {
     if (!bn) return;
-    const the = (bn.the || []).map(tag => '<span class="pill">' + esc(tag.loai) + ' · ' + esc(tag.ngay) + '</span>').join(' ') || '—';
-    const xn = (bn.xn || []).map(item => esc([item.ten, item.kq, item.dv, item.huong].filter(Boolean).join(' '))).join('<br>') || '—';
-    $('#sheetRoot').innerHTML = '<div class="backdrop" id="backdrop"><section class="sheet" role="dialog" aria-modal="true" aria-label="Thẻ bệnh nhân"><div class="sh-h"><div><span class="pill">Giường ' + esc(bn.giuong || '—') + '</span><h2>' + esc(bn.ten || 'Không rõ tên') + '</h2><span class="small muted">' + esc([bn.tuoi, bn.gioi].filter(Boolean).join(' · ') || 'Chưa rõ tuổi / giới') + '</span></div><button class="icon-btn" id="closeSheet" aria-label="Đóng">' + icon('close') + '</button></div><div class="sh-b"><div class="kv"><b>Bác sĩ điều trị</b><span>' + esc(bn.bs || 'Chưa rõ') + '</span></div><div class="kv"><b>Vào khoa</b><span>' + esc(bn.vao || '—') + '</span></div><div class="kv"><b>Chẩn đoán</b><span>' + esc(bn.cd || '—') + '</span></div><div class="kv"><b>Thẻ</b><span>' + the + '</span></div><div class="kv"><b>XN</b><span>' + xn + '</span></div></div><div class="sh-f"><button class="btn block" id="doneSheet">Đóng</button></div></section></div>';
+    const rows = (label, value) => value ? '<div class="kv"><b>' + label + '</b><span>' + value + '</span></div>' : '';
+    const xn = xnMoiNhat(bn).sort((a, b) => Number(!!(b.bt || b.huong)) - Number(!!(a.bt || a.huong))).map(x => '<tr class="' + (x.bt || x.huong ? 'abnormal' : '') + '"><td>' + esc(x.ten) + '</td><td>' + esc([x.kq, x.dv, x.huong].filter(Boolean).join(' ')) + '</td><td>' + esc(x.ngay || '') + '</td></tr>').join('');
+    const section = (title, body, open) => body ? '<details class="patient-section" data-section="' + title.split(' ')[0] + '"' + (open ? ' open' : '') + '><summary>' + title + '<i>⌄</i></summary><div>' + body + '</div></details>' : '';
+    const info = rows('Tuổi / giới', esc([bn.tuoi, bn.gioi].filter(Boolean).join(' · ') || '—')) + rows('Vào khoa', esc(bn.vao || '—')) + rows('BS điều trị', esc(bn.bs || 'Chưa rõ')) + rows('Mã BA', esc(bn.ma || '')) + rows('Chẩn đoán', esc(bn.cd || '—'));
+    const cdha = (bn.cdha || []).map(x => '<div class="data-row"><b>' + esc(x.ten || 'CĐHA') + '</b><small>' + esc(x.ngay || '') + '</small><span>' + esc(x.kl || '') + '</span></div>').join('');
+    const kck = (bn.kck || []).map(x => '<div class="data-row"><b>' + esc(x.ck || 'Khám chuyên khoa') + '</b><small>' + esc(x.ngay || '') + '</small><span>' + esc(x.tt || '') + '</span></div>').join('');
+    const thuoc = (bn.thuoc || []).map(x => '<div class="data-row"><b>' + esc(x.ten || '') + '</b><span>' + esc(x.lieu || '') + '</span></div>').join('');
+    const headerBed = bn.giuong ? '<span class="pill">Giường ' + esc(bn.giuong) + '</span>' : '';
+    $('#sheetRoot').innerHTML = '<div class="backdrop" id="backdrop"><section class="sheet" role="dialog" aria-modal="true" aria-label="Thẻ bệnh nhân"><div class="sh-h"><div>' + headerBed + '<h2>' + esc(bn.ten || 'Không rõ tên') + '</h2><p class="sheet-dx">' + esc(bn.cd || 'Chưa có chẩn đoán') + '</p><span class="small muted">' + esc([bn.tuoi, bn.gioi, bn.bs].filter(Boolean).join(' · ') || 'Chưa rõ tuổi / giới') + '</span></div><button class="icon-btn" id="closeSheet" aria-label="Đóng">' + icon('close') + '</button></div><div class="sh-b">' + section('Thông tin', info, false) + section('Việc / ghi chú · ' + KSVIEC.conHieuLuc(state.viec).filter(v => String(v.khoaBN) === String(bn.khoa)).length, workEditor(bn), fromColumn !== 'lab') + section('Xét nghiệm · ' + xnMoiNhat(bn).length, xn ? '<table class="xn-table"><thead><tr><th>Tên</th><th>Kết quả</th><th>Ngày</th></tr></thead><tbody>' + xn + '</tbody></table>' : '', fromColumn === 'lab' || !fromColumn) + section('CĐHA · ' + (bn.cdha || []).length, cdha) + section('Khám chuyên khoa · ' + (bn.kck || []).length, kck) + section('Thuốc · ' + (bn.thuoc || []).length + (bn.ngayThuoc ? ' · ' + esc(bn.ngayThuoc) : ''), thuoc) + '</div><div class="sh-f"><button class="btn block" id="doneSheet">Đóng</button></div></section></div>';
     const close = () => { $('#sheetRoot').innerHTML = ''; };
     $('#closeSheet').onclick = close; $('#doneSheet').onclick = close; $('#backdrop').onclick = e => { if (e.target.id === 'backdrop') close(); };
+    $('#sheetRoot').querySelectorAll('[data-done]').forEach(box => box.onchange = () => markDone(box.dataset.done, box.checked));
+    $('#sheetRoot').querySelectorAll('[data-delete]').forEach(button => button.onclick = () => removeWork(button.dataset.delete));
+    const add = $('#quickNote'); if (add) add.onclick = () => addQuickNote(bn, $('#quickNoteText').value);
+    const target = fromColumn === 'lab' ? $('#sheetRoot [data-section="Xét"]') : fromColumn ? $('#sheetRoot [data-section="Việc"]') : null; if (target) target.scrollIntoView({ block: 'start' });
+  }
+  async function markTagDone(bn, loai, ngay) { if (!bn) return; const old = KSVIEC.moi({ khoaBN: bn.khoa, giuong: bn.giuong, ten: bn.ten, loai, ngay, ghiChu: '', nguon: 'thanhben' }); const next = KSVIEC.danhXong(old, true); state.viec = KSVIEC.gop(state.viec, [next]); renderWork(); try { await pushViec(next); } catch (e) { toast('Đã đánh dấu trên máy; chưa đồng bộ được.'); } const key = 'tag-' + next.id; state.undo.set(key, old); toast('Đã xong', () => undo(key)); setTimeout(() => state.undo.delete(key), 5000); }
+  function workEditor(bn) {
+    const work = KSVIEC.conHieuLuc(state.viec).filter(v => String(v.khoaBN) === String(bn.khoa));
+    const list = work.map(v => '<div class="sheet-work"><label class="done"><input data-done="' + esc(v.id) + '" type="checkbox"' + (v.xong ? ' checked' : '') + '><span>✓</span></label><span>' + esc(vietTac(v)) + (v.ngay ? ' · ' + esc(fmtDay(v.ngay, iso())) : '') + '</span><button class="delete" data-delete="' + esc(v.id) + '">×</button></div>').join('');
+    return '<div class="sheet-work-list">' + (list || '<span class="muted small">Chưa có việc.</span>') + '</div><div class="quick-note"><input id="quickNoteText" placeholder="Thêm ghi chú / việc hôm nay"><button class="btn primary" id="quickNote">Thêm</button></div>';
+  }
+  async function addQuickNote(bn, note) {
+    const ghiChu = String(note || '').trim(); if (!ghiChu) return;
+    const v = KSVIEC.moi({ khoaBN: bn.khoa, giuong: bn.giuong, ten: bn.ten, loai: 'canLam', ngay: iso(), ghiChu, nguon: 'chat' });
+    state.viec = KSVIEC.gop(state.viec, [v]); openSheet(bn); renderWork(); try { await pushViec(v); } catch (e) { toast('Đã thêm trên máy; chưa đồng bộ được.'); }
   }
   function renderSettings() {
-    const names = Array.from(new Set(state.bn.map(bn => String(bn.bs || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
-    $('#me').innerHTML = '<option value="">Chưa chọn</option>' + names.map(name => '<option>' + esc(name) + '</option>').join(''); $('#me').value = state.toi;
+    $('#accountNow').textContent = state.taiKhoan || 'Chưa chọn';
     $('#geminiKey').value = localStorage.getItem('kysoAppGeminiKey') || ''; $('#groqKey').value = localStorage.getItem('kysoAppGroqKey') || '';
   }
   function updateStatus(message) { $('#updated').textContent = message; }
@@ -269,14 +332,15 @@
   async function sendChat() {
     const box = $('#chatText'), text = box.value.trim(); if (!text) return; box.value = ''; chatLine(esc(text), 'me');
     let rows; try { rows = doiChieuAI(await callAI(text), state.bn, iso()); } catch (e) { rows = tachCau(text, state.bn, iso()).map(r => Object.assign(r, { hopLe: !!r.loai && r.ung.length === 1 && r.chac })); }
+    rows.forEach(row => { const mine = (row.ung || []).filter(bn => laBNToi(bn, state.taiKhoan)); if (mine.length === 1) { row.ung = mine; row.hopLe = !!row.loai && !!row.chac; } });
     const clear = rows.filter(r => r.hopLe); const ask = rows.filter(r => !r.hopLe); if (clear.length) await saveChat(clear); if (ask.length) askChat(ask);
   }
   async function saveChat(rows) {
     const lan = String(Date.now()), made = [];
     for (const row of rows) { const bn = row.ung[0]; try { const v = KSVIEC.moi({ khoaBN: bn.khoa, giuong: bn.giuong, ten: bn.ten, loai: row.loai, ngay: row.ngay, ghiChu: row.ghiChu, nguon: 'chat', lan: lan }); state.viec = KSVIEC.gop(state.viec, [v]); made.push(v); await pushViec(v); } catch (e) { toast('Có việc chưa đồng bộ được.'); } }
-    renderOverview(); renderWork(); chatLine('<b>✓ Đã lưu ' + made.length + ' việc</b> · <button data-undo-lan="' + esc(lan) + '">↶ Hoàn tác</button>', 'bot ok'); const btn = $('#chatLog').querySelector('[data-undo-lan="' + lan + '"]'); if (btn) btn.onclick = () => undoBatch(lan, btn);
+    renderWork(); chatLine('<b>✓ Đã lưu ' + made.length + ' việc</b> · <button data-undo-lan="' + esc(lan) + '">↶ Hoàn tác</button>', 'bot ok'); const btn = $('#chatLog').querySelector('[data-undo-lan="' + lan + '"]'); if (btn) btn.onclick = () => undoBatch(lan, btn);
   }
-  async function undoBatch(lan, button) { const list = state.viec.filter(v => v.lan === lan && !v.xoa); for (const old of list) { const next = KSVIEC.xoa(old); state.viec = KSVIEC.gop(state.viec, [next]); try { await pushViec(next); } catch (e) {} } renderOverview(); renderWork(); button.textContent = 'Đã hoàn tác.'; button.disabled = true; }
+  async function undoBatch(lan, button) { const list = state.viec.filter(v => v.lan === lan && !v.xoa); for (const old of list) { const next = KSVIEC.xoa(old); state.viec = KSVIEC.gop(state.viec, [next]); try { await pushViec(next); } catch (e) {} } renderWork(); button.textContent = 'Đã hoàn tác.'; button.disabled = true; }
   function askChat(rows) {
     rows.forEach((row, i) => { const title = !row.loai ? 'Chưa hiểu việc: “' + esc(row.cau) + '”' : !row.chac ? 'Chọn ngày cho ' + esc(row.cau || row.ghiChu) : row.ung.length > 1 ? 'Có ' + row.ung.length + ' BN trùng tên — chọn BN' : 'Không thấy BN khớp — chọn BN'; const d = chatLine('<b>' + title + '</b><div class="choices" data-ask="' + i + '"></div>', 'bot ask'); const choices = d.querySelector('.choices'); if (!row.loai) ['Ra viện', 'Mổ', 'Cần làm'].forEach((name, n) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { row.loai = ['raVien', 'mo', 'canLam'][n]; askChat([row]); d.remove(); }; choices.appendChild(b); }); else if (!row.chac) Array.from({ length: 8 }, (_, n) => n).forEach(n => { const b = document.createElement('button'); const d8 = plusDay(iso(), n), dt = new Date(d8 + 'T00:00:00'); b.textContent = (n === 0 ? 'Hôm nay' : n === 1 ? 'Mai' : (dt.getDay() === 0 ? 'CN' : 'T' + (dt.getDay() + 1))) + ' ' + d8.slice(8, 10) + '/' + d8.slice(5, 7); b.onclick = () => { row.ngay = d8; row.chac = true; row.hopLe = row.ung.length === 1; d.remove(); if (row.hopLe) saveChat([row]); else askChat([row]); }; choices.appendChild(b); }); else (row.ung.length > 1 ? row.ung : state.bn).forEach(bn => {   // trùng tên: chỉ đưa các BN trùng
  const b = document.createElement('button'); b.textContent = 'G' + (bn.giuong || '—') + ' · ' + (bn.ten || ''); b.onclick = () => { row.ung = [bn]; row.hopLe = true; d.remove(); saveChat([row]); }; choices.appendChild(b); }); });
@@ -302,18 +366,21 @@
       if (!kq.khoa) { msg.style.color = '#dc2626'; msg.textContent = '✕ ' + kq.loi; return; }
       state.khoa = kq.khoa; msg.textContent = '';
       if ($('#remember').checked) localStorage.setItem('kysoAppMk', kq.mk); else localStorage.removeItem('kysoAppMk');
-      state.loc = state.toi ? 'mine' : 'all'; show('overview'); await load();
+      state.taiKhoan = taiKhoanDangNhap($('#hisUser').value);
+      if (!state.taiKhoan) { msg.style.color = '#dc2626'; msg.textContent = 'Nhập tài khoản HIS để mở sổ.'; return; }
+      if ($('#remember').checked) { localStorage.setItem('kysoAppMk', kq.mk); localStorage.setItem('kysoAppHisUser', state.taiKhoan); } else { localStorage.removeItem('kysoAppMk'); localStorage.removeItem('kysoAppHisUser'); }
+      state.loc = 'mine'; show('work'); await load();
     } catch (e) { msg.style.color = '#dc2626'; msg.textContent = 'Không kiểm tra được — kiểm tra mạng (' + String(e.message || e) + ').'; }
   }
   if ($('#mkEye')) $('#mkEye').onclick = () => { const i = $('#mk'), hien = i.type === 'password'; i.type = hien ? 'text' : 'password'; $('#mkEye').textContent = hien ? '🙈 Ẩn' : '👁 Hiện'; };
-  $('#open').onclick = openBook; $('#mk').addEventListener('keydown', e => { if (e.key === 'Enter') openBook(); }); $('#reload').onclick = load; $('#find').oninput = renderPatients;
-  $('#filters').onclick = e => { const b = e.target.closest('button[data-f]'); if (b) { state.loc = b.dataset.f; renderPatients(); } }; $('nav').onclick = e => { const b = e.target.closest('button[data-page]'); if (b) show(b.dataset.page); };
-  $('#me').onchange = e => { state.toi = e.target.value; localStorage.setItem('kysoAppMe', state.toi); state.loc = state.toi ? 'mine' : 'all'; renderOverview(); };
+  $('#open').onclick = openBook; $('#mk').addEventListener('keydown', e => { if (e.key === 'Enter') openBook(); }); $('#hisUser').addEventListener('keydown', e => { if (e.key === 'Enter') $('#mk').focus(); }); $('#reload').onclick = load; $('#find').oninput = renderPatients;
+  $('#scope').onclick = e => { const b = e.target.closest('button[data-f]'); if (b) { state.loc = b.dataset.f; renderPatients(); } }; $('nav').onclick = e => { const b = e.target.closest('button[data-page]'); if (b) show(b.dataset.page); };
+  $('#changeAccount').onclick = () => { $('#hisUser').value = state.taiKhoan; $('#mk').value = localStorage.getItem('kysoAppMk') || $('#mk').value; show('lock'); };
   $('#saveKeys').onclick = () => { localStorage.setItem('kysoAppGeminiKey', $('#geminiKey').value.trim()); localStorage.setItem('kysoAppGroqKey', $('#groqKey').value.trim()); toast('Đã lưu khoá trên máy này.'); };
   $('#clearKeys').onclick = () => { localStorage.removeItem('kysoAppGeminiKey'); localStorage.removeItem('kysoAppGroqKey'); renderSettings(); toast('Đã xoá khoá AI.'); };
-  $('#forget').onclick = () => { localStorage.removeItem('kysoAppMk'); localStorage.removeItem('kysoAppMe'); state.khoa = null; state.toi = ''; state.bn = []; state.viec = []; $('#mk').value = ''; $('#remember').checked = false; show('lock'); };
+  $('#forget').onclick = () => { localStorage.removeItem('kysoAppMk'); localStorage.removeItem('kysoAppHisUser'); state.khoa = null; state.taiKhoan = ''; state.bn = []; state.viec = []; $('#mk').value = ''; $('#hisUser').value = ''; $('#remember').checked = false; show('lock'); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.khoa) load(); }); setInterval(() => { if (!document.hidden && state.khoa) load(); }, 60000);
-  const saved = localStorage.getItem('kysoAppMk'); if (saved) { $('#mk').value = saved; $('#remember').checked = true; } if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const saved = localStorage.getItem('kysoAppMk'); if (saved) { $('#mk').value = saved; $('#hisUser').value = state.taiKhoan; $('#remember').checked = true; } if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   document.body.insertAdjacentHTML('beforeend', '<button class="chat-fab" id="openChat" aria-label="Chat đi buồng">' + icon('chat') + '</button>'); $('#openChat').onclick = openChat;
-  goc.KYSO_WEB = { esc, gopMay, locBN, tachCau, doiChieuAI, buildOverview, buildWork };
+  goc.KYSO_WEB = { esc, gopMay, locBN, tachCau, doiChieuAI, buildOverview, buildWork, buildKanban, taiKhoanTuTen, taiKhoanDangNhap, xnMoiNhat };
 })(typeof globalThis !== 'undefined' ? globalThis : self);
