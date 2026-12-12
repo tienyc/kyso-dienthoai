@@ -281,7 +281,31 @@
     rows.forEach((row, i) => { const title = !row.loai ? 'Chưa hiểu việc: “' + esc(row.cau) + '”' : !row.chac ? 'Chọn ngày cho ' + esc(row.cau || row.ghiChu) : row.ung.length > 1 ? 'Có ' + row.ung.length + ' BN trùng tên — chọn BN' : 'Không thấy BN khớp — chọn BN'; const d = chatLine('<b>' + title + '</b><div class="choices" data-ask="' + i + '"></div>', 'bot ask'); const choices = d.querySelector('.choices'); if (!row.loai) ['Ra viện', 'Mổ', 'Cần làm'].forEach((name, n) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { row.loai = ['raVien', 'mo', 'canLam'][n]; askChat([row]); d.remove(); }; choices.appendChild(b); }); else if (!row.chac) Array.from({ length: 8 }, (_, n) => n).forEach(n => { const b = document.createElement('button'); const d8 = plusDay(iso(), n), dt = new Date(d8 + 'T00:00:00'); b.textContent = (n === 0 ? 'Hôm nay' : n === 1 ? 'Mai' : (dt.getDay() === 0 ? 'CN' : 'T' + (dt.getDay() + 1))) + ' ' + d8.slice(8, 10) + '/' + d8.slice(5, 7); b.onclick = () => { row.ngay = d8; row.chac = true; row.hopLe = row.ung.length === 1; d.remove(); if (row.hopLe) saveChat([row]); else askChat([row]); }; choices.appendChild(b); }); else (row.ung.length > 1 ? row.ung : state.bn).forEach(bn => {   // trùng tên: chỉ đưa các BN trùng
  const b = document.createElement('button'); b.textContent = 'G' + (bn.giuong || '—') + ' · ' + (bn.ten || ''); b.onclick = () => { row.ung = [bn]; row.hopLe = true; d.remove(); saveChat([row]); }; choices.appendChild(b); }); });
   }
-  async function openBook() { $('#lockmsg').textContent = 'Đang mở sổ…'; try { state.khoa = await KSMA.taoKhoa($('#mk').value); if ($('#remember').checked) localStorage.setItem('kysoAppMk', $('#mk').value); else localStorage.removeItem('kysoAppMk'); state.loc = state.toi ? 'mine' : 'all'; show('overview'); await load(); } catch (e) { $('#lockmsg').textContent = String(e.message || e); } }
+  // 8.45 Claude (BS 12/12: "Làm gì có chuyện sai cũng vào được và đúng cũng vào đc") — chỉ vào sổ khi mật khẩu
+  // mở được ÍT NHẤT 1 gói của máy khoa; sai → ở lại màn khoá, báo đỏ. Thử thêm bản bỏ khoảng trắng đầu/cuối và
+  // bản chữ đầu viết thường (bàn phím iPhone hay tự viết hoa chữ đầu).
+  async function thuMoSo(mk) {
+    const thu = [mk, mk.trim(), mk.charAt(0).toLowerCase() + mk.slice(1), mk.trim().charAt(0).toLowerCase() + mk.trim().slice(1)].filter((x, i, a) => x.length >= 8 && a.indexOf(x) === i);
+    let coSo = false;
+    for (const m of thu) {
+      const khoa = await KSMA.taoKhoa(m), docs = await firestoreList('/kysoApp/' + khoa.soId + '/may');
+      for (const d of docs) { try { await KSMA.mo(khoa.khoa, (d.fields && d.fields.goi && d.fields.goi.stringValue) || ''); return { khoa, mk: m }; } catch (e) { coSo = true; } }
+    }
+    return { loi: coSo ? 'Mật khẩu sai.' : 'Mật khẩu sai — không có sổ nào ứng với mật khẩu này. Kiểm tra chữ hoa/thường, dấu, khoảng trắng; hoặc máy khoa chưa bấm Đẩy ngay.' };
+  }
+  async function openBook() {
+    const msg = $('#lockmsg'), mk = $('#mk').value;
+    msg.style.color = ''; msg.textContent = 'Đang kiểm tra mật khẩu…';
+    if (mk.trim().length < 8) { msg.style.color = '#dc2626'; msg.textContent = 'Mật khẩu sổ cần ít nhất 8 ký tự.'; return; }
+    try {
+      const kq = await thuMoSo(mk);
+      if (!kq.khoa) { msg.style.color = '#dc2626'; msg.textContent = '✕ ' + kq.loi; return; }
+      state.khoa = kq.khoa; msg.textContent = '';
+      if ($('#remember').checked) localStorage.setItem('kysoAppMk', kq.mk); else localStorage.removeItem('kysoAppMk');
+      state.loc = state.toi ? 'mine' : 'all'; show('overview'); await load();
+    } catch (e) { msg.style.color = '#dc2626'; msg.textContent = 'Không kiểm tra được — kiểm tra mạng (' + String(e.message || e) + ').'; }
+  }
+  if ($('#mkEye')) $('#mkEye').onclick = () => { const i = $('#mk'), hien = i.type === 'password'; i.type = hien ? 'text' : 'password'; $('#mkEye').textContent = hien ? '🙈 Ẩn' : '👁 Hiện'; };
   $('#open').onclick = openBook; $('#mk').addEventListener('keydown', e => { if (e.key === 'Enter') openBook(); }); $('#reload').onclick = load; $('#find').oninput = renderPatients;
   $('#filters').onclick = e => { const b = e.target.closest('button[data-f]'); if (b) { state.loc = b.dataset.f; renderPatients(); } }; $('nav').onclick = e => { const b = e.target.closest('button[data-page]'); if (b) show(b.dataset.page); };
   $('#me').onchange = e => { state.toi = e.target.value; localStorage.setItem('kysoAppMe', state.toi); state.loc = state.toi ? 'mine' : 'all'; renderOverview(); };
