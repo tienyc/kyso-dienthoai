@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#F1F5FF">
+  <link rel="apple-touch-icon" href="icons/icon512.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Sổ KÝ SỐ">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <title>Sổ KÝ SỐ</title>
+</head>
+<body class="locked">
+  <header class="top"><div class="shell" id="topbar"></div></header>
+  <main class="shell">
+    <section id="lock" class="screen on lock">
+      <div class="card">
+        <div class="row"><span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div><h1>Mở sổ bệnh phòng</h1><p class="muted small">Dữ liệu được mã hoá bằng mật khẩu sổ trước khi rời máy khoa.</p></div></div>
+        <label class="stack small"><b>Mật khẩu sổ</b><input id="mk" type="password" autocomplete="current-password" minlength="8"></label>
+        <label class="row small"><input id="remember" type="checkbox"> Nhớ trên máy này</label>
+        <button id="open" class="btn primary block">Mở sổ</button>
+        <p id="lockmsg" class="muted small" aria-live="polite"></p>
+      </div>
+    </section>
+    <section id="overview" class="screen"><div class="card empty"><span class="line-icon"><svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-6h6v6"/></svg></span><h2>Bước sau</h2><p class="muted">Tổng quan sẽ được bổ sung ở bước tiếp theo.</p></div></section>
+    <section id="work" class="screen"><div class="card empty"><span class="line-icon"><svg viewBox="0 0 24 24"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><h2>Bước sau</h2><p class="muted">Công việc sẽ được bổ sung ở bước tiếp theo.</p></div></section>
+    <section id="patients" class="screen">
+      <div class="list-head"><div><span id="updated" class="small muted">Chưa tải dữ liệu</span></div><button id="reload" class="icon-btn" aria-label="Tải lại"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.5"/><path d="M20 4v7h-7"/></svg></button></div>
+      <input id="find" class="search" type="search" placeholder="Tìm tên hoặc giường…">
+      <div id="filters" class="seg"><button data-f="mine">Của tôi</button><button data-f="all">Cả khoa</button><button data-f="unknown">Chưa rõ BS</button></div>
+      <div class="tablewrap"><table class="dt"><tbody id="list"></tbody></table></div>
+    </section>
+    <section id="settings" class="screen">
+      <h2>Cài đặt</h2>
+      <div class="card"><label class="stack"><b>Tôi là…</b><select id="me"><option value="">Chưa chọn</option></select></label><p class="muted small">Tên chỉ lưu trên điện thoại này, không gửi lên sổ khoa.</p></div>
+      <button id="forget" class="btn danger block">Quên máy này</button>
+    </section>
+  </main>
+  <nav class="tabs" aria-label="Chức năng"><div class="shell">
+    <button data-page="overview"><svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-6h6v6"/></svg><span>Tổng quan</span></button>
+    <button data-page="work"><svg viewBox="0 0 24 24"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>Công việc</span></button>
+    <button data-page="patients"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c.6-4 3.2-6 8-6s7.4 2 8 6"/></svg><span>Bệnh nhân</span></button>
+    <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.2 2.2-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5v.2h-3.2v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1-2.2-2.2.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H5v-3.2h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1 2.2-2.2.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V3.5h3.2v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1 2.2 2.2-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1h.2V14h-.2a1.7 1.7 0 0 0-1.4 1z"/></svg><span>Cài đặt</span></button>
+  </div></nav>
+  <div id="sheetRoot"></div>
+  <script src="sotay-ma.js"></script><script src="app.js"></script>
+</body></html>
