@@ -1,5 +1,5 @@
-const SHELL = ['./', './index.html', './style.css', './app.js', './sotay-ma.js', './manifest.webmanifest', './icons/icon128.png', './icons/icon512.png'];
-const CACHE = 'kyso-webapp-shell-v2';
+const SHELL = ['./', './index.html', './style.css', './app.js', './sotay-ma.js', './sotay-viec.js', './manifest.webmanifest', './icons/icon128.png', './icons/icon512.png'];
+const CACHE = 'kyso-webapp-shell-v3';
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
